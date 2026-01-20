@@ -1,0 +1,62 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+client="${1:-}"
+target="${2:-}"
+socket_path="${3:-}"
+terminal_app="${NOTIFY_TERMINAL_APP:-Terminal}"
+
+log_file="${NOTIFY_DEBUG_LOG:-/tmp/system-notify.log}"
+debug="${NOTIFY_DEBUG:-}"
+
+log() {
+  if [[ -n "$debug" ]]; then
+    printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" >>"$log_file"
+  fi
+}
+
+tmux_bin="${NOTIFY_TMUX_BIN:-}"
+if [[ -z "$tmux_bin" ]]; then
+  tmux_bin="$(command -v tmux 2>/dev/null || true)"
+fi
+if [[ -z "$tmux_bin" ]]; then
+  for candidate in /opt/homebrew/bin/tmux /usr/local/bin/tmux /usr/bin/tmux; do
+    if [[ -x "$candidate" ]]; then
+      tmux_bin="$candidate"
+      break
+    fi
+  done
+fi
+
+if [[ -z "$tmux_bin" ]]; then
+  log "tmux binary not found; PATH=$PATH"
+  exit 1
+fi
+
+tmux_cmd=("$tmux_bin")
+if [[ -n "$socket_path" ]]; then
+  tmux_cmd=("$tmux_bin" -S "$socket_path")
+fi
+
+log "client=$client target=$target socket=$socket_path tmux_bin=$tmux_bin"
+
+# Bring the terminal app to front so the tmux switch is visible.
+osascript -e "tell application \"${terminal_app}\" to activate" >/dev/null 2>&1 || true
+log "activated ${terminal_app}"
+
+if [[ -n "$client" ]] && "${tmux_cmd[@]}" list-clients -F '#{client_name}' 2>/dev/null | grep -qx "$client"; then
+  log "client exists; switching to $target"
+  if ! "${tmux_cmd[@]}" switch-client -c "$client" -t "$target" 2>/dev/null; then
+    # Fallback: select pane explicitly if switch-client doesn't accept pane targets.
+    "${tmux_cmd[@]}" switch-client -c "$client" -t "${target%%:*}" 2>/dev/null || true
+    "${tmux_cmd[@]}" select-pane -t "$target" 2>/dev/null || true
+    log "switch-client fallback used"
+  fi
+else
+  log "client not found; switching without -c"
+  if ! "${tmux_cmd[@]}" switch-client -t "$target" 2>/dev/null; then
+    "${tmux_cmd[@]}" switch-client -t "${target%%:*}" 2>/dev/null || true
+    "${tmux_cmd[@]}" select-pane -t "$target" 2>/dev/null || true
+    log "switch-client fallback used"
+  fi
+fi

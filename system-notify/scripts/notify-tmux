@@ -1,0 +1,92 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+msg="${*:-done}"
+title="${NOTIFY_TITLE:-Coding Agent}"
+terminal_bundle="${NOTIFY_TERMINAL_BUNDLE:-com.apple.Terminal}"
+script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+if [[ -n "${NOTIFY_TMUX_JUMP:-}" ]]; then
+  jump="$NOTIFY_TMUX_JUMP"
+elif [[ -x "$script_dir/tmux-jump" ]]; then
+  jump="$script_dir/tmux-jump"
+else
+  jump="$HOME/bin/tmux-jump"
+fi
+log_file="${NOTIFY_DEBUG_LOG:-/tmp/system-notify.log}"
+debug="${NOTIFY_DEBUG:-}"
+
+log() {
+  if [[ -n "$debug" ]]; then
+    printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" >>"$log_file"
+  fi
+}
+
+send_simple() {
+  if command -v terminal-notifier >/dev/null 2>&1; then
+    terminal-notifier -title "$title" -message "$msg" >/dev/null
+    return 0
+  fi
+  local msg_escaped title_escaped
+  msg_escaped="${msg//\\/\\\\}"
+  msg_escaped="${msg_escaped//\"/\\\"}"
+  title_escaped="${title//\\/\\\\}"
+  title_escaped="${title_escaped//\"/\\\"}"
+  /usr/bin/osascript -e "display notification \"$msg_escaped\" with title \"$title_escaped\"" >/dev/null 2>&1 || true
+}
+
+if [[ -z "${TMUX:-}" ]]; then
+  log "no TMUX; sending simple notification"
+  send_simple
+  exit 0
+fi
+
+if ! command -v tmux >/dev/null 2>&1; then
+  log "tmux not found; sending simple notification"
+  send_simple
+  exit 0
+fi
+
+if ! command -v terminal-notifier >/dev/null 2>&1; then
+  log "terminal-notifier not found; sending simple notification"
+  send_simple
+  exit 0
+fi
+
+if [[ ! -x "$jump" ]]; then
+  log "jump script not executable; sending simple notification"
+  send_simple
+  exit 0
+fi
+
+client="$(tmux display-message -p '#{client_name}')"
+target="$(tmux display-message -p '#{session_name}:#{window_index}.#{pane_index}')"
+socket_path="$(tmux display-message -p '#{socket_path}')"
+
+log "notify-tmux client=$client target=$target socket=$socket_path jump=$jump"
+
+env_parts=()
+if [[ -n "$debug" ]]; then
+  env_parts+=("NOTIFY_DEBUG=1" "NOTIFY_DEBUG_LOG=$log_file")
+fi
+if [[ -n "${NOTIFY_TMUX_BIN:-}" ]]; then
+  env_parts+=("NOTIFY_TMUX_BIN=$NOTIFY_TMUX_BIN")
+fi
+if [[ -n "${NOTIFY_TERMINAL_APP:-}" ]]; then
+  env_parts+=("NOTIFY_TERMINAL_APP=$NOTIFY_TERMINAL_APP")
+fi
+
+if [[ "${#env_parts[@]}" -gt 0 ]]; then
+  exec_cmd_parts=(/usr/bin/env "${env_parts[@]}" "$jump" "$client" "$target" "$socket_path")
+else
+  exec_cmd_parts=("$jump" "$client" "$target" "$socket_path")
+fi
+
+exec_cmd="$(printf '%q ' "${exec_cmd_parts[@]}")"
+exec_cmd="${exec_cmd% }"
+log "execute=$exec_cmd"
+
+terminal-notifier \
+  -title "$title" \
+  -message "$msg" \
+  -activate "$terminal_bundle" \
+  -execute "$exec_cmd" >/dev/null
